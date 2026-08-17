@@ -26,12 +26,14 @@ export type CommandRunner = (
   command: string,
   args: string[],
   cwd: string,
+  signal?: AbortSignal,
 ) => Promise<CommandResult>;
 
-export const runCommand: CommandRunner = async (command, args, cwd) => {
+export const runCommand: CommandRunner = async (command, args, cwd, signal) => {
   try {
     const { stdout, stderr } = await execFileAsync(command, args, {
       cwd,
+      signal,
       timeout: 10 * 60_000,
       maxBuffer: 10_000_000,
       env: { ...process.env, CI: "1" },
@@ -42,7 +44,12 @@ export const runCommand: CommandRunner = async (command, args, cwd) => {
       code?: number | string;
       stdout?: string;
       stderr?: string;
+      name?: string;
+      signal?: unknown;
     };
+    if (result.name === "AbortError") {
+      throw error;
+    }
     return {
       exitCode: typeof result.code === "number" ? result.code : 1,
       stdout: result.stdout ?? "",
@@ -50,6 +57,23 @@ export const runCommand: CommandRunner = async (command, args, cwd) => {
     };
   }
 };
+
+export interface VerificationCallbacks {
+  onStepStart?: (step: { name: string; command: string; args: string[] }) => void;
+  onStepFinish?: (step: VerificationStep) => void;
+}
+
+export interface VerificationOptions {
+  runner?: CommandRunner;
+  signal?: AbortSignal;
+  callbacks?: VerificationCallbacks;
+}
+
+export interface VerificationCommand {
+  name: string;
+  command: string;
+  args: string[];
+}
 
 async function d1Bindings(cwd: string): Promise<string[]> {
   const configPath = path.join(cwd, "wrangler.jsonc");
@@ -62,11 +86,8 @@ async function d1Bindings(cwd: string): Promise<string[]> {
     .filter((binding): binding is string => binding !== undefined);
 }
 
-export async function runVerification(
-  cwd: string,
-  runner: CommandRunner = runCommand,
-): Promise<VerificationResult> {
-  const commands: Array<{ name: string; command: string; args: string[] }> = [
+export async function planVerificationCommands(cwd: string): Promise<VerificationCommand[]> {
+  const commands: VerificationCommand[] = [
     {
       name: "install",
       command: "npm",
@@ -100,10 +121,38 @@ export async function runVerification(
     });
   }
 
+  return commands;
+}
+
+export async function runVerification(cwd: string): Promise<VerificationResult>;
+export async function runVerification(
+  cwd: string,
+  runner: CommandRunner,
+): Promise<VerificationResult>;
+export async function runVerification(
+  cwd: string,
+  options: VerificationOptions,
+): Promise<VerificationResult>;
+export async function runVerification(
+  cwd: string,
+  runnerOrOptions?: CommandRunner | VerificationOptions,
+): Promise<VerificationResult> {
+  const options = typeof runnerOrOptions === "function"
+    ? { runner: runnerOrOptions, signal: undefined, callbacks: undefined }
+    : (runnerOrOptions ?? {});
+  const { runner = runCommand, signal, callbacks } = options;
+
+  signal?.throwIfAborted();
+  const commands = await planVerificationCommands(cwd);
+
   const steps: VerificationStep[] = [];
   for (const step of commands) {
-    const result = await runner(step.command, step.args, cwd);
-    steps.push({ ...step, ...result });
+    signal?.throwIfAborted();
+    callbacks?.onStepStart?.(step);
+    const result = await runner(step.command, step.args, cwd, signal);
+    const finished: VerificationStep = { ...step, ...result };
+    steps.push(finished);
+    callbacks?.onStepFinish?.(finished);
     if (result.exitCode !== 0) return { ok: false, steps };
   }
 

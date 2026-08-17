@@ -2,6 +2,7 @@
   "name": "flue-forge",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "flue-forge": "./dist/cli.js"

@@ -42,7 +42,7 @@ CLOUDFLARE_ACCOUNT_ID
 CLOUDFLARE_API_KEY
 ```
 
-Credentials belong to the forge process only. They are never copied into generated projects.
+These are validated immediately after the `.env` file is loaded. If either is missing, Forge prints actionable guidance (where to find the account ID, how to create a token) and exits before the TUI starts. Credentials belong to the forge process only. They are never copied into generated projects.
 
 Generated Cloudflare agents use the binding-backed provider:
 
@@ -82,9 +82,9 @@ flue-forge/
 Use OpenTUI's React renderer. The TUI owns interaction state and renders:
 
 - conversation and plan;
-- approval prompt;
-- current tool/command activity;
-- changed files;
+- approval prompt with explicit `[Y] Approve / [type feedback] Revise / [Q] Quit` choices;
+- current tool/command activity (bounded, last ~5 entries with running/pass/fail and duration);
+- live verification step progress (pending/running/pass/fail);
 - verification results;
 - final next steps.
 
@@ -125,7 +125,18 @@ The final screen reports exactly what passed. It must not claim that the project
 
 After a successful verification, the user can submit feedback to the existing builder conversation. The builder updates the project in place and the TUI runs the same deterministic verification-and-repair loop again. The session remains open until the user exits.
 
-## 6. Host-access contract
+## 6. Controls and cancellation
+
+The prompt stays open whenever input is accepted, including while the planner or builder is busy.
+
+- **Composer during work.** During planning, building, and verifying, typed feedback is queued on a single FIFO. Planner follow-ups are delivered after the current planner reply; builder follow-ups are delivered as one combined turn after a successful verification. A small badge shows the number of queued messages. `Escape` clears the current text first; it only cancels when the input is empty.
+- **Approval.** The plan card shows explicit `[Y] Approve / [type feedback] Revise / [Q] Quit`. Typed commands (`y`, feedback, `q`) are unchanged, and `Ctrl+Y` approves directly without hijacking normal text entry.
+- **Cancellation.** Each planner/build/verify operation owns an `AbortController`. With empty input, `Escape` cancels the current operation: it aborts the signal, calls the active `AgentInstanceHandle.abort()` to durably stop agent work, and aborts the in-flight `read` and `execFile`. Cancellation is a recoverable `stopped` state, not a crash: it does not enter the automatic repair loop and does not apply stale state updates. `Ctrl+C` behaviour is unchanged.
+- **Retry.** Planner failures and cancelled operations offer `R` to retry the last safe action and `Q`/`Escape` to exit. Scaffolding is never retried blindly (it is not idempotent); fatal build-setup errors are non-retryable.
+- **Activity.** Builder tool events from the `read` `onEvent` stream (`tool-input` / `tool-output` / `tool-output-error`) feed a bounded list of the last ~5 entries with running/pass/fail state and duration where available. Tool output is not parsed and changed files are not inferred.
+- **Verification progress.** The planned verification steps are shown as `pending` and transition to `running` and `pass`/`fail` as each command completes.
+
+## 7. Host-access contract
 
 Host execution is a product decision, matching local coding-agent harnesses. The TUI must state clearly that commands and generated code run with the user's permissions.
 
@@ -141,7 +152,7 @@ Host access does not remove the need to prevent accidental writes:
 
 These are guardrails against accidents, not an isolation boundary.
 
-## 7. Deliberate MVP omissions
+## 8. Deliberate MVP omissions
 
 The MVP does not include:
 
@@ -153,16 +164,25 @@ The MVP does not include:
 - deployment, remote D1 migration application, or remote smoke tests;
 - a large embedded reference skill copied from other projects.
 
+Explicitly deferred beyond the implemented controls:
+
+- session persistence (restarting begins a new forge conversation);
+- git-aware diffs, undo, and checkpoints;
+- per-model and phase-based model switching;
+- a command palette / slash-command surface.
+
 These can be added after the basic TUI build loop is reliable.
 
-## 8. Testing
+## 9. Testing
 
 - Path tests: traversal, absolute paths, symlinks, existing non-empty directories, and invalid slugs.
 - Verification tests: successful fixture, install failure, typecheck failure, build failure, timeout, and structured output.
+- Environment preflight tests: missing/complete credential validation and problem formatting.
+- Activity-list tests: bounded entry list, in-place updates, and event mapping.
 - Provider configuration test: the forge resolves the URL-backed Workers AI model in its local runtime.
 - One manually run golden path: generate a minimal Workers AI-backed Flue agent and confirm `npm install`, typecheck, and build pass.
 
-## 9. Post-MVP options
+## 10. Post-MVP options
 
 - Persistent sessions backed by SQLite.
 - A read-only reviewer pass.
